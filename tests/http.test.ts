@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import http from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { PRODUCTION_BASE_URL } from "../src/client.js";
@@ -96,6 +97,25 @@ describe("HTTP transport", () => {
     });
   });
 
+  it("keeps only 12 read-only tools when destructive is set without write", async () => {
+    const { fetchImpl } = mockDokladoFetch();
+    await withServer(fetchImpl, async (handle) => {
+      const { client, transport } = await connectMcp(handle.port, { "X-Doklado-Allow-Destructive": "1" });
+      try {
+        const { tools } = await client.listTools();
+        expect(tools).toHaveLength(12);
+        for (const tool of tools) {
+          expect(tool.annotations?.readOnlyHint).toBe(true);
+        }
+        expect(tools.map((t) => t.name)).not.toContain("doklado_invoice_issue");
+        expect(tools.map((t) => t.name)).not.toContain("doklado_einvoice_send");
+      } finally {
+        await transport.close();
+        await client.close();
+      }
+    });
+  });
+
   it("lists 28 tools when write and destructive headers are both enabled", async () => {
     const { fetchImpl } = mockDokladoFetch();
     await withServer(fetchImpl, async (handle) => {
@@ -173,6 +193,45 @@ describe("HTTP transport", () => {
         body,
       });
       expect(res.status).toBe(413);
+    });
+  });
+
+  it("rejects a chunked POST body over 20 MiB without Content-Length", async () => {
+    const { fetchImpl } = mockDokladoFetch();
+    await withServer(fetchImpl, async (handle) => {
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: handle.port,
+            path: "/mcp",
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+            },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", reject);
+        const chunk = Buffer.alloc(1024 * 1024, 120);
+        let sent = 0;
+        const writeMore = () => {
+          while (sent <= MAX_REQUEST_BODY_BYTES) {
+            sent += chunk.byteLength;
+            if (!req.write(chunk)) {
+              req.once("drain", writeMore);
+              return;
+            }
+          }
+          req.end();
+        };
+        writeMore();
+      });
+      expect(status).toBe(413);
     });
   });
 

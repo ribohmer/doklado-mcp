@@ -9,7 +9,7 @@ Two transports are supported:
 - **Remote HTTPS** (`https://doklado-mcp.rbh.sk/mcp`) — stateless Streamable HTTP, zero key storage, Marketplace-ready.
 - **Local stdio** — the original process transport for desktop MCP clients.
 
-**Default mode is read-only.** Write tools register only when writes are enabled (`DOKLADO_ALLOW_WRITE=1` / `true` / `yes` / `on` for stdio, or `X-Doklado-Allow-Write` for remote HTTPS). Destructive tools register only when writes are enabled **and** destructive access is enabled (`DOKLADO_ALLOW_DESTRUCTIVE` or `X-Doklado-Allow-Destructive`). Every destructive tool also requires `confirm: true` on the call. `doklado_invoice_send_email` also requires `confirm: true` because it emails external recipients.
+**Default mode is read-only.** Write tools register only when writes are enabled (`DOKLADO_ALLOW_WRITE=1` / `true` / `yes` / `on` for stdio, or `X-Doklado-Allow-Write` for remote HTTPS). Destructive tools register only when writes are enabled **and** destructive access is enabled (`DOKLADO_ALLOW_DESTRUCTIVE` or `X-Doklado-Allow-Destructive`). Every destructive tool also requires `confirm: true` on the call. `doklado_invoice_send_email` also requires `confirm: true` because it emails external recipients. `doklado_invoice_issue` requires `confirm: true` when `emailRecipients` is non-empty, and requires both destructive mode and `confirm: true` for `EINVOICE_FINALIZE_AND_SEND`.
 
 ## Requirements
 
@@ -104,6 +104,9 @@ Marketplace / Grok Bot plugin config lives in `.cursor-plugin/plugin.json` and `
 - Leave both allow flags unset on a production account unless you intend to change it.
 - Destructive tools (`doklado_partners_delete`, `doklado_einvoice_send`) refuse to run unless `confirm` is `true`. The refusal happens before any HTTP request.
 - `doklado_invoice_send_email` also requires `confirm: true`.
+- `doklado_invoice_issue` does not default `invoiceCreationMode`. When the caller omits it, the field is left out of the Doklado request so organization defaults decide.
+- `doklado_invoice_issue` with non-empty `emailRecipients` requires `confirm: true`.
+- `doklado_invoice_issue` with `invoiceCreationMode: "EINVOICE_FINALIZE_AND_SEND"` requires `DOKLADO_ALLOW_DESTRUCTIVE` and `confirm: true`.
 - Write and destructive calls are never retried automatically. The Doklado API has no idempotency key.
 - Unit tests mock `fetch`. Do not point write or destructive tools at a live production account while developing.
 
@@ -161,7 +164,7 @@ Read tools are annotated `readOnlyHint: true`, `destructiveHint: false`, `idempo
 | `doklado_documents_set_exported` | `POST /v2/documents/setExported` |
 | `doklado_document_approval_change` | `POST /v1/documents/approval/change` |
 | `doklado_unprocessed_document_upload` | `POST /v3/unprocessed-documents/upload` |
-| `doklado_invoice_issue` | `POST /v2/documents/invoice-issue` (defaults `invoiceCreationMode` to `PDF`) |
+| `doklado_invoice_issue` | `POST /v2/documents/invoice-issue` (omitted `invoiceCreationMode` is not sent; `emailRecipients` needs `confirm: true`; `EINVOICE_FINALIZE_AND_SEND` needs destructive mode and `confirm: true`) |
 | `doklado_invoice_update` | `POST /v1/documents/issued-invoice-update` |
 | `doklado_invoice_send_email` | `POST /v1/documents/send-invoice-by-email` (requires `confirm: true`) |
 | `doklado_einvoice_finalize` | `POST /v2/documents/invoice-finalize` |

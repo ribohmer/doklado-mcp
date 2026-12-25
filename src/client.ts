@@ -1,5 +1,6 @@
-import { MAX_DOWNLOAD_BYTES, resolveApiBaseUrl } from "./config.js";
+import { MAX_DOWNLOAD_BYTES, isTruthyFlag, resolveApiBaseUrl } from "./config.js";
 import { DokladoApiError, DokladoConfigError, extractDokladoError } from "./errors.js";
+import { assertSafeExternalUrl } from "./ssrf.js";
 
 export { PRODUCTION_BASE_URL, SANDBOX_BASE_URL } from "./config.js";
 
@@ -55,6 +56,11 @@ export class DokladoClient {
       throw new DokladoConfigError(`Missing Doklado credentials: DOKLADO_API_KEY. ${this.missingCredentialsHint}`);
     }
     return apiKey;
+  }
+
+  /** True when both write and destructive flags are enabled on this client env. */
+  isDestructiveAllowed(): boolean {
+    return isTruthyFlag(this.env.DOKLADO_ALLOW_WRITE) && isTruthyFlag(this.env.DOKLADO_ALLOW_DESTRUCTIVE);
   }
 
   /**
@@ -129,57 +135,65 @@ export class DokladoClient {
 
   /**
    * Downloads a public `downloadUrl` without sending `api_key`.
-   * Enforces HTTPS and a 20 MiB size cap.
+   * Enforces HTTPS, SSRF host checks, manual redirect validation, and a 20 MiB size cap.
    */
   async download(url: string, fileName?: string): Promise<DownloadedFile> {
-    const parsed = this.assertSafeDownloadUrl(url);
-    let response: Response;
-    try {
-      response = await this.fetchImpl(parsed.toString(), {
-        method: "GET",
-        headers: { "User-Agent": this.userAgent, Accept: "*/*" },
-        signal: AbortSignal.timeout(this.timeoutMs),
-        redirect: "follow",
-      });
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      throw new DokladoApiError(`Network error downloading attachment: ${reason}`, {
-        status: 0,
-        method: "GET",
-        path: parsed.pathname,
-      });
+    let current = this.assertSafeExternalUrl(url, "Download URL");
+    let response: Response | undefined;
+    for (let hop = 0; hop <= 3; hop++) {
+      try {
+        response = await this.fetchImpl(current.toString(), {
+          method: "GET",
+          headers: { "User-Agent": this.userAgent, Accept: "*/*" },
+          signal: AbortSignal.timeout(this.timeoutMs),
+          redirect: "manual",
+        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new DokladoApiError(`Network error downloading attachment: ${reason}`, {
+          status: 0,
+          method: "GET",
+          path: current.pathname,
+        });
+      }
+
+      if (response.status >= 300 && response.status < 400) {
+        if (hop === 3) {
+          throw new DokladoConfigError("Attachment download exceeded the maximum of 3 redirects.");
+        }
+        const location = response.headers.get("location");
+        if (!location) {
+          throw new DokladoConfigError("Attachment download redirect was missing a Location header.");
+        }
+        current = this.assertSafeExternalUrl(new URL(location, current).toString(), "Download redirect URL");
+        continue;
+      }
+      break;
     }
 
-    if (response.url) this.assertSafeDownloadUrl(response.url);
+    if (!response) {
+      throw new DokladoApiError("Attachment download failed", { status: 0, method: "GET", path: current.pathname });
+    }
 
     if (!response.ok) {
       throw new DokladoApiError(`Attachment download failed with HTTP ${response.status}`, {
         status: response.status,
         method: "GET",
-        path: parsed.pathname,
+        path: current.pathname,
       });
     }
 
-    const declared = Number(response.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > MAX_DOWNLOAD_BYTES) {
-      throw new DokladoConfigError(`Attachment exceeds the ${MAX_DOWNLOAD_BYTES} byte download limit.`);
-    }
-
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.byteLength > MAX_DOWNLOAD_BYTES) {
-      throw new DokladoConfigError(`Attachment exceeds the ${MAX_DOWNLOAD_BYTES} byte download limit.`);
-    }
-
+    const bytes = await this.readLimitedBody(response, MAX_DOWNLOAD_BYTES);
     const mimeType = response.headers.get("content-type")?.split(";")[0]?.trim() || "application/octet-stream";
-    return { url: parsed.toString(), mimeType, bytes, fileName };
+    return { url: current.toString(), mimeType, bytes, fileName };
   }
 
   /**
    * Uploads bytes to a signed GCS URL with HTTP PUT. Does not send `api_key`.
-   * Never retries.
+   * Redirects are refused. Never retries.
    */
   async putSignedUpload(uploadUrl: string, bytes: Buffer, contentType = "application/octet-stream"): Promise<void> {
-    const parsed = this.assertSafeDownloadUrl(uploadUrl, "Signed upload URL");
+    const parsed = this.assertSafeExternalUrl(uploadUrl, "Signed upload URL");
     if (bytes.byteLength > MAX_DOWNLOAD_BYTES) {
       throw new DokladoConfigError(`Upload exceeds the ${MAX_DOWNLOAD_BYTES} byte limit.`);
     }
@@ -194,6 +208,7 @@ export class DokladoClient {
         },
         body: bytes,
         signal: AbortSignal.timeout(this.timeoutMs),
+        redirect: "manual",
       });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -202,6 +217,13 @@ export class DokladoClient {
         method: "PUT",
         path: parsed.pathname,
       });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (location) {
+        this.assertSafeExternalUrl(new URL(location, parsed).toString(), "Signed upload redirect URL");
+      }
+      throw new DokladoConfigError("Signed upload refused an HTTP redirect.");
     }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
@@ -214,17 +236,49 @@ export class DokladoClient {
     }
   }
 
-  private assertSafeDownloadUrl(raw: string, label = "Download URL"): URL {
+  private assertSafeExternalUrl(raw: string, label: string): URL {
     const allowHttp = this.env.NODE_ENV === "test" || process.env.NODE_ENV === "test";
-    let parsed: URL;
-    try {
-      parsed = new URL(raw);
-    } catch {
-      throw new DokladoConfigError(`${label} is not a valid absolute URL.`);
+    return assertSafeExternalUrl(raw, label, { allowHttp });
+  }
+
+  private async readLimitedBody(response: Response, limit: number): Promise<Buffer> {
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > limit) {
+      throw new DokladoConfigError(`Attachment exceeds the ${limit} byte download limit.`);
     }
-    if (parsed.protocol === "https:") return parsed;
-    if (allowHttp && parsed.protocol === "http:") return parsed;
-    throw new DokladoConfigError(`${label} must use https://.`);
+    if (!response.body) {
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.byteLength > limit) {
+        throw new DokladoConfigError(`Attachment exceeds the ${limit} byte download limit.`);
+      }
+      return bytes;
+    }
+
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > limit) {
+          await reader.cancel();
+          throw new DokladoConfigError(`Attachment exceeds the ${limit} byte download limit.`);
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } catch (err) {
+      if (err instanceof DokladoConfigError) throw err;
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new DokladoApiError(`Network error reading attachment: ${reason}`, {
+        status: 0,
+        method: "GET",
+        path: "",
+      });
+    }
+    return Buffer.concat(chunks, total);
   }
 
   private errorMessage(

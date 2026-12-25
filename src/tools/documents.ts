@@ -128,7 +128,11 @@ export const documentTools: ToolDefinition[] = [
       resourceSubType: z.array(z.enum(["received_invoice", "issued_invoice"])).nullable().optional(),
       searchAfter: z.array(z.unknown()).nullable().optional(),
       dateType: z.enum(["create", "issue", "delivery", "due"]).nullable().optional(),
-      continuationToken: z.string().nullable().optional(),
+      continuationToken: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("Deprecated pagination token. Prefer searchAfter."),
       approvalStatus: z.array(approvalStatusEnum).nullable().optional(),
       identificationNumber: z.string().nullable().optional().describe("Filter by counterparty IČO."),
     },

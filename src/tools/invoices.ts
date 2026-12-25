@@ -13,7 +13,9 @@ import {
   invoiceCreationModeEnum,
   invoiceItemSchema,
   invoiceTypeEnum,
+  invoiceUpdateCustomerSchema,
   languageEnum,
+  optionalConfirmFlag,
   organizationIdEither,
   organizationIdIco,
   organizationIdInternal,
@@ -277,20 +279,32 @@ export const invoiceTools: ToolDefinition[] = [
     name: "doklado_invoice_issue",
     title: "Issue invoice",
     description:
-      "Issues a new invoice (POST /v2/documents/invoice-issue). organizationId expects the internal Doklado organization id (not the IČO). Defaults invoiceCreationMode to PDF (classic numbered invoice). EINVOICE_DRAFT creates a Peppol draft; EINVOICE_FINALIZE_AND_SEND drafts, finalizes and sends over Peppol. Required: type, items, customer.",
+      "Issues a new invoice (POST /v2/documents/invoice-issue). organizationId expects the internal Doklado organization id (not the IČO). When invoiceCreationMode is omitted, it is left out of the request so Doklado organization defaults decide. EINVOICE_DRAFT creates a Peppol draft. EINVOICE_FINALIZE_AND_SEND drafts, finalizes and sends over Peppol and requires ALLOW_DESTRUCTIVE plus confirm: true. Non-empty emailRecipients also require confirm: true. Required: type, items, customer.",
     endpoint: "POST /v2/documents/invoice-issue",
     inputSchema: {
       organizationId: organizationIdInternal(),
       type: invoiceTypeEnum,
       items: z.array(invoiceItemSchema).min(1),
       customer: customerSchema,
-      invoiceCreationMode: invoiceCreationModeEnum.default("PDF").describe("Defaults to PDF when omitted."),
+      invoiceCreationMode: invoiceCreationModeEnum
+        .optional()
+        .describe("Optional. When omitted, Doklado organization defaults decide. PDF, EINVOICE_DRAFT or EINVOICE_FINALIZE_AND_SEND."),
+      confirm: optionalConfirmFlag,
       ...invoiceWriteFields,
     },
     handler: (args, client) => {
-      const data = pickDefined(args, invoiceIssueKeys);
-      if (data.invoiceCreationMode === undefined) data.invoiceCreationMode = "PDF";
-      return client.post("/v2/documents/invoice-issue", data);
+      if (args.invoiceCreationMode === "EINVOICE_FINALIZE_AND_SEND") {
+        if (!client.isDestructiveAllowed()) {
+          throw new DokladoConfigError(
+            "Refusing doklado_invoice_issue with EINVOICE_FINALIZE_AND_SEND: destructive mode is not enabled. Set DOKLADO_ALLOW_DESTRUCTIVE together with DOKLADO_ALLOW_WRITE.",
+          );
+        }
+        requireConfirm(args, "doklado_invoice_issue (EINVOICE_FINALIZE_AND_SEND)");
+      }
+      if (Array.isArray(args.emailRecipients) && args.emailRecipients.length > 0) {
+        requireConfirm(args, "doklado_invoice_issue (emailRecipients)");
+      }
+      return client.post("/v2/documents/invoice-issue", pickDefined(args, invoiceIssueKeys));
     },
   }),
   defineWriteTool({
@@ -304,7 +318,7 @@ export const invoiceTools: ToolDefinition[] = [
       documentId: z.string().min(1),
       organizationId: organizationIdIco("Swagger: Ico of organization."),
       items: z.array(invoiceItemSchema).nullable().optional(),
-      customer: customerSchema.nullable().optional(),
+      customer: invoiceUpdateCustomerSchema.nullable().optional(),
       ...invoiceWriteFields,
     },
     handler: (args, client) => client.post("/v1/documents/issued-invoice-update", pickDefined(args, invoiceUpdateKeys)),

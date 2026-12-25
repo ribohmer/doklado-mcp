@@ -93,6 +93,29 @@ function requestPath(req: IncomingMessage): string {
   }
 }
 
+function readLimitedRequestBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > limit) {
+        req.off("data", onData);
+        req.pause();
+        const err = new Error("PAYLOAD_TOO_LARGE") as Error & { status?: number };
+        err.status = 413;
+        reject(err);
+        return;
+      }
+      chunks.push(buf);
+    };
+    req.on("data", onData);
+    req.on("end", () => resolve(Buffer.concat(chunks, total)));
+    req.on("error", reject);
+  });
+}
+
 async function handleMcpPost(
   req: IncomingMessage,
   res: ServerResponse,
@@ -103,6 +126,21 @@ async function handleMcpPost(
   const contentLength = Number(req.headers["content-length"]);
   if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
     jsonRpcError(res, 413, `Payload Too Large: Request body must not exceed ${MAX_REQUEST_BODY_BYTES} bytes`);
+    return;
+  }
+
+  let parsedBody: unknown;
+  try {
+    const raw = await readLimitedRequestBody(req, MAX_REQUEST_BODY_BYTES);
+    parsedBody = raw.byteLength ? JSON.parse(raw.toString("utf8")) : undefined;
+  } catch (err) {
+    if ((err as { status?: number }).status === 413 || (err instanceof Error && err.message === "PAYLOAD_TOO_LARGE")) {
+      jsonRpcError(res, 413, `Payload Too Large: Request body must not exceed ${MAX_REQUEST_BODY_BYTES} bytes`);
+      req.resume();
+      req.on("error", () => undefined);
+      return;
+    }
+    jsonRpcError(res, 400, "Invalid JSON body.");
     return;
   }
 
@@ -133,7 +171,7 @@ async function handleMcpPost(
 
   try {
     await server.connect(transport);
-    await transport.handleRequest(req, res);
+    await transport.handleRequest(req, res, parsedBody);
   } catch (err) {
     console.error("Error handling MCP request");
     if (!res.headersSent) {

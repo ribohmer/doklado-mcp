@@ -132,7 +132,8 @@ export const organizationTools: ToolDefinition[] = [
             employeeNumber: z.string().nullable().optional(),
           }),
         )
-        .min(1),
+        .min(1)
+        .max(20),
     },
     handler: (args, client) =>
       client.post("/v3/organization/manage/assign-member", {
@@ -149,7 +150,7 @@ export const organizationTools: ToolDefinition[] = [
     annotations: { idempotentHint: true },
     inputSchema: {
       organizationId: organizationIdIco(),
-      partners: z.array(partnerSchema).min(1),
+      partners: z.array(partnerSchema).min(1).max(100),
     },
     handler: (args, client) =>
       client.post("/v3/organization/manage/partner/upsert", {
@@ -166,7 +167,7 @@ export const organizationTools: ToolDefinition[] = [
     annotations: { idempotentHint: true },
     inputSchema: {
       organizationId: organizationIdIco(),
-      accountingSoftwareInternalIds: z.array(z.string().min(1)).min(1),
+      accountingSoftwareInternalIds: z.array(z.string().min(1)).min(1).max(100),
       confirm: confirmFlag,
     },
     handler: (args, client) => {

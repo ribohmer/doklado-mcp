@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { DokladoClient, PRODUCTION_BASE_URL, SANDBOX_BASE_URL } from "../src/client.js";
-import { resolveApiBaseUrl } from "../src/config.js";
+import { MAX_DOWNLOAD_BYTES, resolveApiBaseUrl } from "../src/config.js";
 import { DokladoApiError, DokladoConfigError } from "../src/errors.js";
+import { assertSafeExternalUrl } from "../src/ssrf.js";
 
 const ENV = { DOKLADO_API_KEY: "test-doklado-key", NODE_ENV: "test" };
 
@@ -124,5 +125,69 @@ describe("DokladoClient downloads and signed uploads", () => {
     expect(calls[0]!.init.method).toBe("PUT");
     expect(headersOf(calls[0]!.init).api_key).toBeUndefined();
     expect(headersOf(calls[0]!.init)["Content-Type"]).toBe("application/pdf");
+    expect(calls[0]!.init.redirect).toBe("manual");
+  });
+});
+
+describe("SSRF protection", () => {
+  const blocked = [
+    "https://localhost/file.pdf",
+    "https://foo.localhost/file.pdf",
+    "https://127.0.0.1/file.pdf",
+    "https://10.0.0.8/file.pdf",
+    "https://172.16.1.1/file.pdf",
+    "https://192.168.1.10/file.pdf",
+    "https://169.254.169.254/latest/meta-data",
+    "https://0.0.0.0/file.pdf",
+    "https://100.64.0.1/file.pdf",
+    "https://[::1]/file.pdf",
+    "https://[fc00::1]/file.pdf",
+    "https://[fe80::1]/file.pdf",
+    "https://[::ffff:127.0.0.1]/file.pdf",
+    "https://[::ffff:192.168.0.1]/file.pdf",
+  ];
+
+  it.each(blocked)("rejects blocked download URL %s", async (url) => {
+    const { fn } = mockFetch(200, "nope");
+    const c = new DokladoClient({ env: ENV, fetch: fn });
+    await expect(c.download(url)).rejects.toBeInstanceOf(DokladoConfigError);
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("rejects a redirect to a disallowed URL", async () => {
+    const fn = vi.fn(async () => {
+      return new Response(null, { status: 302, headers: { Location: "https://127.0.0.1/secret" } });
+    }) as unknown as typeof fetch;
+    const c = new DokladoClient({ env: ENV, fetch: fn });
+    await expect(c.download("https://cdn.example/a.pdf")).rejects.toThrow(/not allowed/);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows a public HTTPS host", () => {
+    expect(assertSafeExternalUrl("https://storage.googleapis.com/tmp/a.pdf", "Download URL").hostname).toBe(
+      "storage.googleapis.com",
+    );
+  });
+});
+
+describe("streaming download size cap", () => {
+  it("aborts a chunked download over 20 MiB when Content-Length is missing", async () => {
+    const chunk = Buffer.alloc(1024 * 1024, 1);
+    let reads = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        reads += 1;
+        if (reads > 25) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    });
+    const fn = vi.fn(async () => new Response(stream, { status: 200, headers: { "content-type": "application/pdf" } })) as unknown as typeof fetch;
+    const c = new DokladoClient({ env: ENV, fetch: fn });
+    await expect(c.download("https://cdn.example/huge.pdf")).rejects.toThrow(/download limit/);
+    expect(reads).toBeLessThan(25);
+    expect(MAX_DOWNLOAD_BYTES).toBe(20 * 1024 * 1024);
   });
 });

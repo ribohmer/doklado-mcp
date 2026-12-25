@@ -2,8 +2,13 @@ import { z } from "zod";
 import { DokladoConfigError } from "../errors.js";
 
 export const confirmFlag = z
-  .boolean()
+  .literal(true)
   .describe("Must be true to execute this action. The call is refused otherwise.");
+
+export const optionalConfirmFlag = z
+  .literal(true)
+  .optional()
+  .describe("Must be true when this call emails recipients or sends an e-invoice over Peppol.");
 
 /** Refuses a gated call unless `confirm` is exactly `true`. Does not perform I/O. */
 export function requireConfirm(args: Record<string, unknown>, action: string): void {
@@ -94,13 +99,11 @@ export const accountingSettingsSchema = z
   })
   .optional();
 
-export const customerSchema = z
-  .object({
+const customerFields = {
     ico: z.string().nullable().optional(),
     icDph: z.string().nullable().optional(),
     name: z.string().nullable().optional(),
     taxIdentificationNumber: z.string().nullable().optional(),
-    dic: z.string().nullable().optional(),
     vatPayer: z.boolean().nullable().optional(),
     streetName: z.string().nullable().optional(),
     propertyRegistrationNumber: z.string().nullable().optional(),
@@ -115,6 +118,18 @@ export const customerSchema = z
     vatRegistrationType: vatRegistrationTypeEnum.nullable().optional(),
     paymentIban: z.string().nullable().optional(),
     deliveryAddress: z.record(z.string(), z.unknown()).nullable().optional(),
+};
+
+/** V2 invoice-issue customer. Swagger uses taxIdentificationNumber, not dic. */
+export const customerSchema = z
+  .object(customerFields)
+  .describe("Customer identification; matching uses ico, then icDph, then name.");
+
+/** V1 issued-invoice-update customer. Swagger still documents dic. */
+export const invoiceUpdateCustomerSchema = z
+  .object({
+    ...customerFields,
+    dic: z.string().nullable().optional(),
   })
   .describe("Customer identification; matching uses ico, then icDph, then name.");
 
@@ -151,6 +166,32 @@ export const invoiceItemSchema = z
     isReverseCharge: z.boolean().nullable().optional(),
     discount: z.object({ discountPercent: z.number() }).nullable().optional(),
     itemType: z.string().nullable().optional(),
+    ossServiceType: z
+      .enum([
+        "BA",
+        "BB",
+        "GD",
+        "OS",
+        "OT",
+        "SA",
+        "SB",
+        "SD",
+        "SE",
+        "TA",
+        "TB",
+        "TC",
+        "TD",
+        "TE",
+        "TF",
+        "TG",
+        "TH",
+        "TI",
+        "TJ",
+        "TK",
+        "TX",
+      ])
+      .nullable()
+      .optional(),
     debitAccountingAccountId: z.string().nullable().optional(),
     accountingItemId: z.string().nullable().optional(),
     expenditureCenterId: z.string().nullable().optional(),

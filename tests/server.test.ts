@@ -193,7 +193,7 @@ describe("MCP server", () => {
     expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ data: { limit: 0 } });
   });
 
-  it("defaults invoice issue to PDF mode", async () => {
+  it("omits invoiceCreationMode when the caller does not provide it", async () => {
     const { client, calls } = recordingClient(WRITE_ENV);
     const mcp = await connect(client, WRITE_ENV);
     const res = await mcp.callTool({
@@ -207,7 +207,7 @@ describe("MCP server", () => {
     });
     expect(res.isError).toBeFalsy();
     const body = JSON.parse(String(calls[0]!.init.body));
-    expect(body.data.invoiceCreationMode).toBe("PDF");
+    expect(body.data.invoiceCreationMode).toBeUndefined();
     expect(calls[0]!.url).toBe(`${PRODUCTION_BASE_URL}/v2/documents/invoice-issue`);
   });
 
@@ -250,6 +250,97 @@ describe("confirm gates", () => {
     });
     expect(allowed.isError).toBeFalsy();
     expect(calls).toHaveLength(1);
+  });
+
+  it("rejects confirm: false on destructive tools", async () => {
+    const { client, calls } = recordingClient(ALL_ENV);
+    const mcp = await connect(client, ALL_ENV);
+    const denied = await mcp.callTool({
+      name: "doklado_einvoice_send",
+      arguments: { organizationId: "org-internal", documentId: "doc1", confirm: false },
+    });
+    expect(denied.isError).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("requires confirm: true when invoice issue includes emailRecipients", async () => {
+    const { client, calls } = recordingClient(WRITE_ENV);
+    const mcp = await connect(client, WRITE_ENV);
+    const denied = await mcp.callTool({
+      name: "doklado_invoice_issue",
+      arguments: {
+        organizationId: "org-internal",
+        type: "issued_invoice",
+        items: [{ name: "Consulting", unitPriceWithoutVat: 100, quantity: 1 }],
+        customer: { name: "Acme" },
+        emailRecipients: ["billing@example.com"],
+      },
+    });
+    expect(denied.isError).toBe(true);
+    expect(calls).toHaveLength(0);
+
+    const allowed = await mcp.callTool({
+      name: "doklado_invoice_issue",
+      arguments: {
+        organizationId: "org-internal",
+        type: "issued_invoice",
+        items: [{ name: "Consulting", unitPriceWithoutVat: 100, quantity: 1 }],
+        customer: { name: "Acme" },
+        emailRecipients: ["billing@example.com"],
+        confirm: true,
+      },
+    });
+    expect(allowed.isError).toBeFalsy();
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0]!.init.body)).data.confirm).toBeUndefined();
+  });
+
+  it("requires ALLOW_DESTRUCTIVE and confirm: true for EINVOICE_FINALIZE_AND_SEND", async () => {
+    const writeOnly = recordingClient(WRITE_ENV);
+    const writeMcp = await connect(writeOnly.client, WRITE_ENV);
+    const blocked = await writeMcp.callTool({
+      name: "doklado_invoice_issue",
+      arguments: {
+        organizationId: "org-internal",
+        type: "issued_invoice",
+        items: [{ name: "Consulting", unitPriceWithoutVat: 100, quantity: 1 }],
+        customer: { name: "Acme" },
+        invoiceCreationMode: "EINVOICE_FINALIZE_AND_SEND",
+        confirm: true,
+      },
+    });
+    expect(blocked.isError).toBe(true);
+    expect((blocked.content as { text: string }[])[0]!.text).toMatch(/destructive mode is not enabled/);
+    expect(writeOnly.calls).toHaveLength(0);
+
+    const all = recordingClient(ALL_ENV);
+    const allMcp = await connect(all.client, ALL_ENV);
+    const missingConfirm = await allMcp.callTool({
+      name: "doklado_invoice_issue",
+      arguments: {
+        organizationId: "org-internal",
+        type: "issued_invoice",
+        items: [{ name: "Consulting", unitPriceWithoutVat: 100, quantity: 1 }],
+        customer: { name: "Acme" },
+        invoiceCreationMode: "EINVOICE_FINALIZE_AND_SEND",
+      },
+    });
+    expect(missingConfirm.isError).toBe(true);
+    expect(all.calls).toHaveLength(0);
+
+    const allowed = await allMcp.callTool({
+      name: "doklado_invoice_issue",
+      arguments: {
+        organizationId: "org-internal",
+        type: "issued_invoice",
+        items: [{ name: "Consulting", unitPriceWithoutVat: 100, quantity: 1 }],
+        customer: { name: "Acme" },
+        invoiceCreationMode: "EINVOICE_FINALIZE_AND_SEND",
+        confirm: true,
+      },
+    });
+    expect(allowed.isError).toBeFalsy();
+    expect(all.calls).toHaveLength(1);
   });
 
   it("refuses destructive tools unless confirm is true", async () => {
@@ -326,6 +417,47 @@ describe("embedded resources", () => {
     expect(content[1]?.type).toBe("resource");
     expect(content[1]?.resource?.mimeType).toBe("application/pdf");
     expect(content[1]?.resource?.blob).toBe(fileBytes.toString("base64"));
+  });
+
+  it("downloads invoice attachments including Peppol XML when includeFiles is true", async () => {
+    const xml = Buffer.from("<Invoice>peppol</Invoice>");
+    const { client, calls } = recordingClient(ENV, (url) => {
+      if (url.includes("/v2/documents/invoice-attachments/get")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: [
+              {
+                documentId: "inv-1",
+                downloadUrl: "https://cdn.example/invoice.xml",
+                fileName: "invoice.xml",
+                fileType: "primary",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(xml, { status: 200, headers: { "content-type": "application/xml" } });
+    });
+    const mcp = await connect(client);
+    const res = await mcp.callTool({
+      name: "doklado_invoice_attachments",
+      arguments: {
+        organizationId: "org-internal",
+        documentId: "inv-1",
+        attachmentType: "peppol_document",
+        includeFiles: true,
+      },
+    });
+    expect(res.isError).toBeFalsy();
+    expect(calls).toHaveLength(2);
+    expect((calls[1]!.init.headers as Record<string, string>).api_key).toBeUndefined();
+    const content = res.content as Array<{ type: string; resource?: { blob?: string; mimeType?: string; uri?: string } }>;
+    expect(content[1]?.type).toBe("resource");
+    expect(content[1]?.resource?.mimeType).toBe("application/xml");
+    expect(content[1]?.resource?.blob).toBe(xml.toString("base64"));
+    expect(content[1]?.resource?.uri).toContain("doklado://invoice/inv-1/");
   });
 });
 
