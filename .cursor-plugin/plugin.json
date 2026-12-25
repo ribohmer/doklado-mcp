@@ -1,0 +1,39 @@
+{
+  "name": "doklado-mcp",
+  "displayName": "Doklado",
+  "version": "0.1.0",
+  "description": "Unofficial community MCP connector by RBH Technology for the Doklado Public API: organizations, documents, invoicing, Peppol e-invoices, attachments and bank transactions. Read-only by default; writes and destructive actions are opt-in. Not affiliated with or endorsed by Doklado.",
+  "author": {
+    "name": "RBH Technology",
+    "url": "https://www.rbh.sk"
+  },
+  "homepage": "https://www.rbh.sk",
+  "repository": "https://github.com/ribohmer/doklado-mcp",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "mcpServers": "./mcp.json",
+  "keywords": ["doklado", "mcp", "invoicing", "e-invoice", "peppol", "accounting", "slovakia"],
+  "variables": {
+    "type": "object",
+    "properties": {
+      "DOKLADO_API_KEY": {
+        "type": "string",
+        "title": "Doklado API key",
+        "description": "Doklado Public API key. Create it in these steps: Doklado → Prehľad účtu → API prepojenia → + Nové API prepojenie → Vygenerovať nové prepojenie. Copy the generated key. Official docs: https://docs.doklado.sk/doklado-public-api. Treat it as a password."
+      },
+      "DOKLADO_ALLOW_WRITE": {
+        "type": "string",
+        "title": "Allow write tools",
+        "description": "Optional. Leave empty for read-only access. Set to \"1\" to enable write tools such as issuing invoices, uploading documents and updating organizations.",
+        "default": ""
+      },
+      "DOKLADO_ALLOW_DESTRUCTIVE": {
+        "type": "string",
+        "title": "Allow destructive tools",
+        "description": "Optional. Leave empty by default. Set to \"1\" together with DOKLADO_ALLOW_WRITE=1 to enable partner delete and Peppol e-invoice send. Those tools also require confirm: true.",
+        "default": ""
+      }
+    },
+    "required": ["DOKLADO_API_KEY"]
+  }
+}

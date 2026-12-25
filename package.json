@@ -1,0 +1,53 @@
+{
+  "name": "doklado-mcp",
+  "version": "0.1.0",
+  "description": "Unofficial community MCP connector by RBH Technology for the Doklado Public API: organizations, documents, invoicing, e-invoices, attachments and bank transactions.",
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "RBH Technology",
+    "url": "https://www.rbh.sk"
+  },
+  "homepage": "https://www.rbh.sk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ribohmer/doklado-mcp.git"
+  },
+  "keywords": [
+    "doklado",
+    "mcp",
+    "invoicing",
+    "e-invoice",
+    "peppol",
+    "accounting",
+    "slovakia"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "doklado-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json --noEmit",
+    "test": "NODE_ENV=test vitest run",
+    "smoke": "npm run build && node scripts/smoke-stdio.mjs",
+    "start": "node dist/index.js",
+    "start:http": "node dist/http.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

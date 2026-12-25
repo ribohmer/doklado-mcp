@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "doklado": {
+      "type": "http",
+      "url": "https://doklado-mcp.rbh.sk/mcp",
+      "headers": {
+        "X-Doklado-API-Key": "${DOKLADO_API_KEY}",
+        "X-Doklado-Allow-Write": "${DOKLADO_ALLOW_WRITE}",
+        "X-Doklado-Allow-Destructive": "${DOKLADO_ALLOW_DESTRUCTIVE}"
+      }
+    }
+  }
+}
